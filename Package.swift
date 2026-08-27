@@ -10,7 +10,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/skiptools/skip.git", from: "1.2.31"),
-        .package(url: "https://github.com/skiptools/skip-foundation.git", from: "1.2.17"),
+        .package(url: "https://github.com/skiptools/skip-foundation.git", from: "1.4.6"),
     ],
     targets: [
     .target(name: "SkipDevice", dependencies: [

@@ -33,6 +33,13 @@ final class SkipDeviceTests: XCTestCase {
         XCTAssertNotNil(identity.systemName)
     }
 
+    func testDeviceLanguagePreferencesAreAvailable() {
+        let languages = DeviceLanguagePreferences.current
+
+        XCTAssertFalse(languages.isEmpty)
+        XCTAssertEqual(languages, Locale.preferredLanguages)
+    }
+
     func testBackgroundActivityRequestDefaults() {
         let request = BackgroundActivityRequest(name: "Sync")
         XCTAssertEqual(request.name, "Sync")

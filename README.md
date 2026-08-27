@@ -124,6 +124,17 @@ print(identity.model ?? "Unknown model")
 | `device` | Android `Build.DEVICE` when available |
 | `product` | Android `Build.PRODUCT` when available |
 
+## Language Preferences
+
+Read the user's preferred languages in priority order as BCP-47 tags.
+
+```swift
+import SkipDevice
+
+let languages = DeviceLanguagePreferences.current
+// For example: ["en-US", "fr-CA"]
+```
+
 ## Location
 
 Access the device's geographic location via GPS, network, and fused providers. Provides latitude, longitude, altitude, speed, course, and accuracy information.
