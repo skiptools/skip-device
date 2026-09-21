@@ -308,6 +308,7 @@ Use `do` / `catch` or task cancellation handling in app code so `BackgroundActiv
 | `notificationChannelID` | `tools.skip.device.background_activity` | Android notification channel identifier |
 | `notificationID` | `41001` | Android foreground notification identifier |
 | `notificationIconResourceName` | `ic_notification` | Android drawable resource name for the foreground notification icon |
+| `requiresWakeLock` | `false` | Holds a partial CPU wake lock until the activity ends; Android hosts must declare `WAKE_LOCK` |
 
 ### Background Activity Reasons
 
@@ -321,6 +322,12 @@ Use `do` / `catch` or task cancellation handling in app code so `BackgroundActiv
 On iOS and tvOS, `BackgroundActivity` wraps `UIApplication.beginBackgroundTask(withName:expirationHandler:)` and `UIApplication.endBackgroundTask(_:)`.
 
 On Android, `BackgroundActivity` starts `skip.device.BackgroundActivityService` as a foreground service. Android 15 limits `dataSync` and `mediaProcessing` foreground services to 6 hours per 24 hours; the service implements `Service.onTimeout(int, int)` and stops promptly when Android reports a timeout.
+
+On Android, `begin` waits for foreground promotion and wake-lock acquisition, throwing on failure
+or a ten-second acknowledgement timeout. `status(identifier)` returns `running`, `starting`,
+`ended`, or a `failed:` diagnostic; Apple platforms return `unavailable`. Hosts can observe
+unexpected service destruction or timeout by checking status. `end` removes the identifier and
+releases its wake-lock ownership. Concurrent requests share one lock and combine service types.
 
 ### Background Activity Android Manifest
 
