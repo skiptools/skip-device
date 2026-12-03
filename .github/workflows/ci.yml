@@ -14,3 +14,19 @@ permissions:
 jobs:
   call-workflow:
     uses: skiptools/actions/.github/workflows/skip-framework.yml@v1
+    with:
+      runs-on: "['macos-26']"
+      run-android-tests: false
+  # Android emulator tests on Linux, from the transpiled Gradle project,
+  # since arm macOS cannot run the Android emulator (no nested virtualization)
+  android-emulator:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    permissions:
+      contents: read
+    uses: skiptools/actions/.github/workflows/skip-framework.yml@v1
+    with:
+      runs-on: "['ubuntu-24.04']"
+      android-native-disabled: true
+      run-local-tests: false
+      run-export: false
+      emulator-host-build: 'transpile'
