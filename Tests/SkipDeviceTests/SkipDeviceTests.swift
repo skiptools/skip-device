@@ -48,7 +48,16 @@ final class SkipDeviceTests: XCTestCase {
         XCTAssertEqual(request.notificationChannelID, "tools.skip.device.background_activity")
         XCTAssertEqual(request.notificationID, 41_001)
         XCTAssertEqual(request.notificationIconResourceName, "ic_notification")
-        XCTAssertFalse(request.requiresWakeLock)
+        XCTAssertFalse(request.requiresAndroidWakeLock)
+    }
+
+    func testAndroidStatusForUnknownActivity() {
+        let status = BackgroundActivity.androidStatus(for: "unknown-activity")
+        #if os(Android) || SKIP
+        XCTAssertEqual(status, "ended")
+        #else
+        XCTAssertEqual(status, "unavailable")
+        #endif
     }
 
     func testBackgroundActivityRequestCustomValues() {
@@ -59,7 +68,7 @@ final class SkipDeviceTests: XCTestCase {
             notificationChannelID: "custom.channel",
             notificationID: 7,
             notificationIconResourceName: "custom_icon",
-            requiresWakeLock: true
+            requiresAndroidWakeLock: true
         )
         XCTAssertEqual(request.name, "Proxy media")
         XCTAssertEqual(request.reason, BackgroundActivityReason.localNetworkTransfer)
@@ -67,7 +76,7 @@ final class SkipDeviceTests: XCTestCase {
         XCTAssertEqual(request.notificationChannelID, "custom.channel")
         XCTAssertEqual(request.notificationID, 7)
         XCTAssertEqual(request.notificationIconResourceName, "custom_icon")
-        XCTAssertTrue(request.requiresWakeLock)
+        XCTAssertTrue(request.requiresAndroidWakeLock)
     }
 
     func testApplicationRuntimeProviderPublishesLifecycleEvents() async {

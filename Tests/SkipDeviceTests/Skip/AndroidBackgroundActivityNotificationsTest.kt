@@ -25,7 +25,7 @@ import skip.foundation.ProcessInfo
 /** Runs the real service transitions with one customized and one ordinary foreground activity. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
-class BackgroundActivityNotificationsTest {
+class AndroidBackgroundActivityNotificationsTest {
     @Test fun customizedActivityStartsFirstAndEndsFirst() = exercise(customFirst = true)
     @Test fun customizedActivityStartsLastAndEndsLast() = exercise(customFirst = false)
 
@@ -46,7 +46,7 @@ class BackgroundActivityNotificationsTest {
         }
         suspend fun begin(custom: Boolean): String {
             val request = BackgroundActivityRequest(name = if (custom) "Custom" else "Ordinary",
-                notificationID = if (custom) 10 else 11, requiresWakeLock = custom,
+                notificationID = if (custom) 10 else 11, requiresAndroidWakeLock = custom,
                 reason = if (custom) BackgroundActivityReason.connectedDeviceTransfer else BackgroundActivityReason.localNetworkTransfer)
             val result = async(Dispatchers.IO) { BackgroundActivity.begin(request) }
             deliver()
@@ -55,36 +55,36 @@ class BackgroundActivityNotificationsTest {
         suspend fun end(id: String) { BackgroundActivity.end(id); deliver() }
         var title = "First"
         try {
-            BackgroundActivityNotifications.register(10) { it.setContentTitle(title).build() }
+            AndroidBackgroundActivityNotifications.register(10) { it.setContentTitle(title).build() }
             val first = begin(customFirst)
             val second = begin(!customFirst)
-            assertEquals("running", BackgroundActivity.status(first))
-            assertEquals("running", BackgroundActivity.status(second))
+            assertEquals("running", BackgroundActivity.androidStatus(first))
+            assertEquals("running", BackgroundActivity.androidStatus(second))
             assertEquals(10, shadow.lastForegroundNotificationId)
             assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
                 service.foregroundServiceType)
             val wakeLock = ShadowPowerManager.getLatestWakeLock()
             assertTrue(wakeLock.isHeld)
             title = "Updated"
-            BackgroundActivityNotifications.refresh(10)
+            AndroidBackgroundActivityNotifications.refresh(10)
             assertEquals(title, shadow.lastForegroundNotification.extras.getString(Notification.EXTRA_TITLE))
             end(first)
-            assertEquals("ended", BackgroundActivity.status(first))
-            assertEquals("running", BackgroundActivity.status(second))
+            assertEquals("ended", BackgroundActivity.androidStatus(first))
+            assertEquals("running", BackgroundActivity.androidStatus(second))
             assertEquals(if (customFirst) 11 else 10, shadow.lastForegroundNotificationId)
             assertEquals(!customFirst, wakeLock.isHeld)
             assertEquals(if (customFirst) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
                 service.foregroundServiceType)
-            BackgroundActivityNotifications.remove(10)
+            AndroidBackgroundActivityNotifications.remove(10)
             assertEquals(if (customFirst) "Ordinary" else "Custom",
                 shadow.lastForegroundNotification.extras.getString(Notification.EXTRA_TITLE))
             end(second)
-            assertEquals("ended", BackgroundActivity.status(second))
-            BackgroundActivityNotifications.refresh(10)
+            assertEquals("ended", BackgroundActivity.androidStatus(second))
+            AndroidBackgroundActivityNotifications.refresh(10)
             assertNull(shadowOf(app).nextStartedService)
             assertFalse(wakeLock.isHeld)
         } finally {
-            BackgroundActivityNotifications.remove(10)
+            AndroidBackgroundActivityNotifications.remove(10)
             controller.destroy()
         }
     }

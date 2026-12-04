@@ -8,7 +8,7 @@ import androidx.annotation.MainThread
 import androidx.core.app.NotificationCompat
 
 /** Android foreground notification customization. All operations run on the service's main thread. */
-object BackgroundActivityNotifications {
+object AndroidBackgroundActivityNotifications {
     private val customizers = mutableMapOf<Int, (NotificationCompat.Builder) -> Notification>()
     internal var onRefresh: ((Int) -> Unit)? = null
 

@@ -3,4 +3,4 @@ build:
   contents:
     - block: 'tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach'
       contents:
-        - 'if (name.endsWith("AndroidTestKotlin")) exclude("**/BackgroundActivityNotificationsTest.kt")'
+        - 'if (name.endsWith("AndroidTestKotlin")) exclude("**/AndroidBackgroundActivityNotificationsTest.kt")'

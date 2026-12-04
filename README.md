@@ -308,7 +308,7 @@ Use `do` / `catch` or task cancellation handling in app code so `BackgroundActiv
 | `notificationChannelID` | `tools.skip.device.background_activity` | Android notification channel identifier |
 | `notificationID` | `41001` | Android foreground notification identifier |
 | `notificationIconResourceName` | `ic_notification` | Android drawable resource name for the foreground notification icon |
-| `requiresWakeLock` | `false` | Holds a partial CPU wake lock until the activity ends; Android hosts must declare `WAKE_LOCK` |
+| `requiresAndroidWakeLock` | `false` | Keeps the CPU awake on Android while this activity runs. Requires `android.permission.WAKE_LOCK`. |
 
 ### Background Activity Reasons
 
@@ -323,24 +323,69 @@ On iOS and tvOS, `BackgroundActivity` wraps `UIApplication.beginBackgroundTask(w
 
 On Android, `BackgroundActivity` starts `skip.device.BackgroundActivityService` as a foreground service. Android 15 limits `dataSync` and `mediaProcessing` foreground services to 6 hours per 24 hours; the service implements `Service.onTimeout(int, int)` and stops promptly when Android reports a timeout.
 
-On Android, `begin` waits for foreground promotion and wake-lock acquisition, throwing on failure
-or a ten-second acknowledgement timeout. `status(identifier)` returns `running`, `starting`,
-`ended`, or a `failed:` diagnostic; Apple platforms return `unavailable`. Hosts can observe
-unexpected service destruction or timeout by checking status. `end` removes the identifier and
-releases its wake-lock ownership. Concurrent requests share one lock and combine service types.
+### Android wake locks and activity status
 
-Android hosts can customize a foreground notification on the main thread with
-`skip.device.BackgroundActivityNotifications.register(notificationID) { builder -> … }`.
-Return a notification built from the supplied builder. Call `refresh(notificationID)` after
-its contents change and `remove(notificationID)` to restore the default. An active request
-with a registered customizer takes display priority over ordinary requests sharing the service.
-Refreshing an inactive ID does not start foreground work.
+Set `requiresAndroidWakeLock: true` when a transfer needs the CPU to stay awake. On Android,
+`begin` returns the activity identifier after the service enters the foreground and acquires
+any requested lock. It throws on startup failure or a ten-second acknowledgement timeout.
+Overlapping requests combine their service types and share one lock until the last request
+that needs it ends.
+
+```swift
+let request = BackgroundActivityRequest(name: "Transfer", reason: .localNetworkTransfer,
+                                        notificationID: 42, requiresAndroidWakeLock: true)
+let activityID = try await BackgroundActivity.begin(request)
+let status = BackgroundActivity.androidStatus(for: activityID)
+// End the activity when the transfer finishes, including on error or cancellation.
+await BackgroundActivity.end(activityID)
+```
+
+For an identifier returned by `begin`, `androidStatus(for:)` reports `"running"`, `"ended"`,
+or a diagnostic beginning with `"failed:"` if the service timed out or was destroyed.
+An unknown identifier returns `"ended"` on Android. Apple platforms return `"unavailable"`.
+
+### Android foreground notifications
+
+Call `skip.device.AndroidBackgroundActivityNotifications` on the Android main thread. Use
+the integer `notificationID` from the request (42 above). The string `activityID` returned
+by `begin` identifies the activity for `androidStatus(for:)` and `end(_:)`.
+
+| Method | Effect |
+|---|---|
+| `register(id, customize)` | Installs or replaces the callback and refreshes an active notification. The callback takes a `NotificationCompat.Builder` and returns an Android `Notification`. |
+| `refresh(id)` | Rebuilds the notification after its content changes. An inactive ID does not start the service. |
+| `remove(id)` | Removes the callback and restores default rendering for that ID. |
+
+An active customized notification takes priority over ordinary requests sharing the service.
+For lock-screen media controls, the app owns the media session, its playback state, and its
+playback actions. A Kotlin host or transpiled Swift code can attach that session to the
+foreground notification. For example, call this Swift helper on the Android main thread:
+
+```swift
+#if SKIP
+import android.app.Notification
+import android.content.Context
+import android.media.session.MediaSession
+import skip.device.AndroidBackgroundActivityNotifications
+
+func registerMediaNotification(_ id: Int, context: Context, token: MediaSession.Token) {
+    AndroidBackgroundActivityNotifications.register(id) { base in
+        let builder = Notification.Builder.recoverBuilder(context, base.build())
+        return builder.setStyle(Notification.MediaStyle().setMediaSession(token)).build()
+    }
+}
+#endif
+```
+
+In a Skip Fuse app, native Swift can call a bridged helper that owns this Android code.
 
 ### Background Activity Android Manifest
 
 Apps using `BackgroundActivity` must declare the foreground service and the service-type permissions needed by their chosen reasons:
 
 ```xml
+<!-- Include when a request uses requiresAndroidWakeLock. -->
+<uses-permission android:name="android.permission.WAKE_LOCK" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -604,7 +649,7 @@ Set `android:required="false"` so the app can still be installed on devices with
 | Device Identity | None | None | None | None |
 | Location | `NSLocationWhenInUseUsageDescription` | Yes (via `PermissionManager`) | `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` | Yes (via `PermissionManager`) |
 | Application Runtime Events | None | None | None | None |
-| Background Activity | None | None | `FOREGROUND_SERVICE` plus selected foreground-service type permissions | App-owned by use case |
+| Background Activity | None | None | `FOREGROUND_SERVICE` plus selected service-type permissions, and `WAKE_LOCK` when requesting a wake lock | App-owned by use case |
 | Accelerometer | `NSMotionUsageDescription` | None | None | None |
 | Gyroscope | `NSMotionUsageDescription` | None | None | None |
 | Magnetometer | `NSMotionUsageDescription` | None | None | None |
@@ -618,7 +663,8 @@ Set `android:required="false"` so the app can still be installed on devices with
 | `DeviceIdentity` | `DeviceIdentity` | `.current`, name, model, system, vendor, Android build fields | -- | -- |
 | `LocationProvider` | `LocationEvent` | latitude, longitude, altitude, speed, course, accuracy | Yes | No (1s default) |
 | `ApplicationRuntimeProvider` | `ApplicationLifecycleEvent`, `MemoryPressureEvent` | lifecycle phase/kind, memory pressure level | -- | -- |
-| `BackgroundActivity` | `BackgroundActivityRequest` | `begin(_:)`, `end(_:)`, reason, notification metadata | -- | -- |
+| `BackgroundActivity` | `BackgroundActivityRequest` | `begin(_:)`, `end(_:)`, `androidStatus(for:)`, `requiresAndroidWakeLock` | -- | -- |
+| `AndroidBackgroundActivityNotifications` | Android notification | `register`, `refresh`, `remove` by notification ID | -- | -- |
 | `AccelerometerProvider` | `AccelerometerEvent` | x, y, z (G's) | Yes | Yes |
 | `GyroscopeProvider` | `GyroscopeEvent` | x, y, z (rad/s) | Yes | Yes |
 | `MagnetometerProvider` | `MagnetometerEvent` | x, y, z (microteslas) | Yes | Yes |
