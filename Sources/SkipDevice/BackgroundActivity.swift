@@ -290,7 +290,7 @@ class BackgroundActivityService: Service {
             }
             activeRequests[identifier] = request
             do {
-                try startForeground(for: request)
+                try startForeground(for: preferredRequest(fallback: request))
                 updateWakeLock()
                 BackgroundActivityAndroidHost.states.put(identifier, "running")
             } catch {
@@ -304,7 +304,7 @@ class BackgroundActivityService: Service {
             BackgroundActivityAndroidHost.states.remove(identifier)
             updateWakeLock()
             if let request = activeRequests.values.first {
-                try? startForeground(for: request)
+                try? startForeground(for: preferredRequest(fallback: request))
             } else {
                 ServiceCompat.stopForeground(self, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -345,7 +345,17 @@ class BackgroundActivityService: Service {
         )
     }
 
+    override func onCreate() {
+        super.onCreate()
+        BackgroundActivityNotifications.onRefresh = { id in
+            if let request = self.activeRequests.values.first(where: { $0.notificationID == id }) {
+                try? self.startForeground(for: self.preferredRequest(fallback: request))
+            }
+        }
+    }
+
     override func onDestroy() {
+        BackgroundActivityNotifications.onRefresh = nil
         terminateActivities("Foreground service destroyed")
         super.onDestroy()
     }
@@ -373,9 +383,14 @@ class BackgroundActivityService: Service {
         }
     }
 
+    /// Keep an active customized notification visible when another activity starts or ends.
+    private func preferredRequest(fallback: BackgroundActivityRequest) -> BackgroundActivityRequest {
+        return activeRequests.values.first(where: { BackgroundActivityNotifications.isCustomized($0.notificationID) }) ?? fallback
+    }
+
     private func startForeground(for request: BackgroundActivityRequest) throws {
         createNotificationChannel(request.notificationChannelID)
-        let notification = notificationBuilder(for: request).build()
+        let notification = BackgroundActivityNotifications.build(request.notificationID, notificationBuilder(for: request))
         var serviceType = 0
         for active in activeRequests.values {
             serviceType = serviceType | BackgroundActivity.serviceType(for: active.reason)

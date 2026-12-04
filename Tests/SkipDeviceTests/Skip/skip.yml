@@ -1,0 +1,6 @@
+# Skip shares Kotlin test sources between the JVM and Android device test suites.
+build:
+  contents:
+    - block: 'tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach'
+      contents:
+        - 'if (name.endsWith("AndroidTestKotlin")) exclude("**/BackgroundActivityNotificationsTest.kt")'

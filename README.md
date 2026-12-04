@@ -329,6 +329,13 @@ or a ten-second acknowledgement timeout. `status(identifier)` returns `running`,
 unexpected service destruction or timeout by checking status. `end` removes the identifier and
 releases its wake-lock ownership. Concurrent requests share one lock and combine service types.
 
+Android hosts can customize a foreground notification on the main thread with
+`skip.device.BackgroundActivityNotifications.register(notificationID) { builder -> … }`.
+Return a notification built from the supplied builder. Call `refresh(notificationID)` after
+its contents change and `remove(notificationID)` to restore the default. An active request
+with a registered customizer takes display priority over ordinary requests sharing the service.
+Refreshing an inactive ID does not start foreground work.
+
 ### Background Activity Android Manifest
 
 Apps using `BackgroundActivity` must declare the foreground service and the service-type permissions needed by their chosen reasons:
