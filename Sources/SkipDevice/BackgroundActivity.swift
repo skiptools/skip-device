@@ -18,6 +18,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import java.util.concurrent.ConcurrentHashMap
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -33,7 +35,7 @@ public final class BackgroundActivity {
     /// Begins a finite background activity and returns its identifier.
     public static func begin(_ request: BackgroundActivityRequest) async throws -> String {
         #if SKIP
-        return try BackgroundActivityAndroidHost.begin(request)
+        return try await BackgroundActivityAndroidHost.begin(request)
         #elseif canImport(UIKit) && !os(watchOS)
         return try await MainActor.run {
             let identifier = UUID().uuidString
@@ -61,6 +63,16 @@ public final class BackgroundActivity {
         await MainActor.run {
             BackgroundActivityDarwinRegistry.shared.end(identifier)
         }
+        #endif
+    }
+
+    /// Returns the Android service status for the identifier returned by `begin(_:)`.
+    /// Unknown or ended identifiers return "ended" on Android. Apple platforms return "unavailable".
+    public static func androidStatus(for identifier: String) -> String {
+        #if SKIP
+        return BackgroundActivityAndroidHost.states.get(identifier) ?? "ended"
+        #else
+        return "unavailable"
         #endif
     }
 
@@ -100,6 +112,8 @@ public struct BackgroundActivityRequest: Hashable, Sendable {
     public var notificationID: Int
     /// Android drawable resource name for the foreground notification icon.
     public var notificationIconResourceName: String
+    /// Keeps the CPU awake on Android while the activity runs. Requires android.permission.WAKE_LOCK.
+    public var requiresAndroidWakeLock: Bool
 
     public init(
         name: String,
@@ -107,7 +121,8 @@ public struct BackgroundActivityRequest: Hashable, Sendable {
         detail: String = "",
         notificationChannelID: String = "tools.skip.device.background_activity",
         notificationID: Int = 41_001,
-        notificationIconResourceName: String = "ic_notification"
+        notificationIconResourceName: String = "ic_notification",
+        requiresAndroidWakeLock: Bool = false
     ) {
         self.name = name
         self.reason = reason
@@ -115,6 +130,7 @@ public struct BackgroundActivityRequest: Hashable, Sendable {
         self.notificationChannelID = notificationChannelID
         self.notificationID = notificationID
         self.notificationIconResourceName = notificationIconResourceName
+        self.requiresAndroidWakeLock = requiresAndroidWakeLock
     }
 }
 
@@ -169,7 +185,9 @@ private final class BackgroundActivityDarwinRegistry: @unchecked Sendable {
 
 #if SKIP
 private enum BackgroundActivityAndroidHost {
-    static func begin(_ request: BackgroundActivityRequest) throws -> String {
+    static let states: ConcurrentHashMap<String, String> = ConcurrentHashMap<String, String>()
+
+    static func begin(_ request: BackgroundActivityRequest) async throws -> String {
         let identifier = UUID().uuidString
         let context = ProcessInfo.processInfo.androidContext.applicationContext
         let intent = BackgroundActivityService.intent(context: context)
@@ -181,10 +199,30 @@ private enum BackgroundActivityAndroidHost {
         intent.putExtra(BackgroundActivityService.extraChannelID, request.notificationChannelID)
         intent.putExtra(BackgroundActivityService.extraNotificationID, request.notificationID)
         intent.putExtra(BackgroundActivityService.extraIconResourceName, request.notificationIconResourceName)
+        intent.putExtra(BackgroundActivityService.extraWakeLock, request.requiresAndroidWakeLock)
+        states.put(identifier, "starting")
+        var dispatched = false
         do {
             ContextCompat.startForegroundService(context, intent)
-            return identifier
+            dispatched = true
+            // Await ServiceCompat.startForeground, not merely intent dispatch.
+            for _ in 0..<100 {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                let state = states.get(identifier) ?? "ended"
+                if state == "running" { return identifier }
+                if state != "starting" {
+                    throw BackgroundActivityError(errorDescription: state)
+                }
+            }
+            throw BackgroundActivityError(errorDescription: "Foreground service startup timed out")
         } catch {
+            if dispatched {
+                let state = states.get(identifier) ?? "ended"
+                if state == "starting" || state == "running" { states.put(identifier, "cancelled") }
+                end(identifier)
+            } else {
+                states.remove(identifier)
+            }
             throw BackgroundActivityError(errorDescription: "Unable to begin background activity: \(error)")
         }
     }
@@ -194,7 +232,13 @@ private enum BackgroundActivityAndroidHost {
         let intent = BackgroundActivityService.intent(context: context)
         intent.setAction(BackgroundActivityService.actionEnd)
         intent.putExtra(BackgroundActivityService.extraIdentifier, identifier)
-        context.startService(intent)
+        // Failed/destroyed activities no longer own service resources.
+        guard let state = states.get(identifier) else { return }
+        if state.hasPrefix("failed:") {
+            states.remove(identifier)
+            return
+        }
+        do { context.startService(intent) } catch { states.remove(identifier) }
     }
 }
 
@@ -202,6 +246,7 @@ private enum BackgroundActivityAndroidHost {
 class BackgroundActivityService: Service {
     static let actionBegin = "tools.skip.device.background_activity.BEGIN"
     static let actionEnd = "tools.skip.device.background_activity.END"
+    static let extraWakeLock = "tools.skip.device.background_activity.wake_lock"
     static let extraIdentifier = "tools.skip.device.background_activity.identifier"
     static let extraName = "tools.skip.device.background_activity.name"
     static let extraReason = "tools.skip.device.background_activity.reason"
@@ -211,6 +256,7 @@ class BackgroundActivityService: Service {
     static let extraIconResourceName = "tools.skip.device.background_activity.icon_resource_name"
 
     private var activeRequests: [String: BackgroundActivityRequest] = [:]
+    private var wakeLock: PowerManager.WakeLock?
 
     override init() {
         super.init()
@@ -238,12 +284,27 @@ class BackgroundActivityService: Service {
                 stopSelf(startId)
                 return Service.START_NOT_STICKY
             }
+            guard BackgroundActivityAndroidHost.states.get(identifier) == "starting" else {
+                if activeRequests.isEmpty { stopSelf() }
+                return Service.START_NOT_STICKY
+            }
             activeRequests[identifier] = request
-            startForeground(for: request)
+            do {
+                try startForeground(for: preferredRequest(fallback: request))
+                updateWakeLock()
+                BackgroundActivityAndroidHost.states.put(identifier, "running")
+            } catch {
+                activeRequests[identifier] = nil
+                BackgroundActivityAndroidHost.states.put(identifier, "failed: \(error)")
+                updateWakeLock()
+                if activeRequests.isEmpty { stopSelf() }
+            }
         } else if action == Self.actionEnd {
             activeRequests[identifier] = nil
+            BackgroundActivityAndroidHost.states.remove(identifier)
+            updateWakeLock()
             if let request = activeRequests.values.first {
-                startForeground(for: request)
+                try? startForeground(for: preferredRequest(fallback: request))
             } else {
                 ServiceCompat.stopForeground(self, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -254,12 +315,12 @@ class BackgroundActivityService: Service {
     }
 
     override func onTimeout(startId: Int) {
-        activeRequests.removeAll()
+        terminateActivities("Foreground service timed out")
         stopSelf(startId)
     }
 
     override func onTimeout(startId: Int, fgsType: Int) {
-        activeRequests.removeAll()
+        terminateActivities("Foreground service timed out")
         stopSelf(startId)
     }
 
@@ -279,14 +340,61 @@ class BackgroundActivityService: Service {
             detail: detail,
             notificationChannelID: channelID,
             notificationID: notificationID,
-            notificationIconResourceName: iconResourceName
+            notificationIconResourceName: iconResourceName,
+            requiresAndroidWakeLock: intent.getBooleanExtra(Self.extraWakeLock, false)
         )
     }
 
-    private func startForeground(for request: BackgroundActivityRequest) {
+    override func onCreate() {
+        super.onCreate()
+        AndroidBackgroundActivityNotifications.onRefresh = { id in
+            if let request = self.activeRequests.values.first(where: { $0.notificationID == id }) {
+                try? self.startForeground(for: self.preferredRequest(fallback: request))
+            }
+        }
+    }
+
+    override func onDestroy() {
+        AndroidBackgroundActivityNotifications.onRefresh = nil
+        terminateActivities("Foreground service destroyed")
+        super.onDestroy()
+    }
+
+    private func terminateActivities(_ reason: String) {
+        for identifier in activeRequests.keys {
+            BackgroundActivityAndroidHost.states.put(identifier, "failed: \(reason)")
+        }
+        activeRequests.removeAll()
+        updateWakeLock()
+    }
+
+    private func updateWakeLock() {
+        if activeRequests.values.contains(where: { $0.requiresAndroidWakeLock }) {
+            if wakeLock == nil {
+                let manager = getSystemService(Context.POWER_SERVICE) as PowerManager
+                let lock = manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "skip.device:BackgroundActivity")
+                lock.setReferenceCounted(false)
+                lock.acquire()
+                wakeLock = lock
+            }
+        } else if let lock = wakeLock {
+            if lock.isHeld() { lock.release() }
+            wakeLock = nil
+        }
+    }
+
+    /// Keep an active customized notification visible when another activity starts or ends.
+    private func preferredRequest(fallback: BackgroundActivityRequest) -> BackgroundActivityRequest {
+        return activeRequests.values.first(where: { AndroidBackgroundActivityNotifications.isCustomized($0.notificationID) }) ?? fallback
+    }
+
+    private func startForeground(for request: BackgroundActivityRequest) throws {
         createNotificationChannel(request.notificationChannelID)
-        let notification = notificationBuilder(for: request).build()
-        let serviceType = BackgroundActivity.serviceType(for: request.reason)
+        let notification = AndroidBackgroundActivityNotifications.build(request.notificationID, notificationBuilder(for: request))
+        var serviceType = 0
+        for active in activeRequests.values {
+            serviceType = serviceType | BackgroundActivity.serviceType(for: active.reason)
+        }
         ServiceCompat.startForeground(self, request.notificationID, notification, serviceType)
     }
 
