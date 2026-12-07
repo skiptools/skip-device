@@ -389,8 +389,11 @@ class LocListener : LocationListener {
     }
 
     override func onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
-    //override func onProviderEnabled(provider: String?) {}
-    //override func onProviderDisabled(provider: String?) {}
+
+    // Android 9 and 10 declare these two without a default body, so a listener that
+    // leaves them out crashes the app the moment its provider is switched off or on.
+    override func onProviderEnabled(provider: String) {}
+    override func onProviderDisabled(provider: String) {}
 }
 #else
 extension LocationProvider: CLLocationManagerDelegate {

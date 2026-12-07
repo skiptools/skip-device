@@ -3,6 +3,9 @@ import XCTest
 import OSLog
 import Foundation
 @testable import SkipDevice
+#if SKIP
+import android.location.LocationManager
+#endif
 
 let logger: Logger = Logger(subsystem: "SkipDevice", category: "Tests")
 
@@ -143,6 +146,14 @@ final class SkipDeviceTests: XCTestCase {
             let _ = locationProvider.monitor(quality: quality)
             locationProvider.stop()
         }
+    }
+
+    func testListenerSurvivesTheProviderSwitchingOffAndOn() {
+        let listener = LocListener()
+        listener.onProviderDisabled(LocationManager.GPS_PROVIDER)
+        listener.onProviderEnabled(LocationManager.GPS_PROVIDER)
+        listener.onProviderDisabled(LocationManager.NETWORK_PROVIDER)
+        listener.onProviderEnabled(LocationManager.NETWORK_PROVIDER)
     }
     #endif
 }
