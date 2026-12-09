@@ -1,4 +1,5 @@
 // Copyright 2025-2026 Skip
+// SPDX-License-Identifier: MPL-2.0
 #if !SKIP_BRIDGE
 import Foundation
 #if canImport(OSLog)
@@ -17,7 +18,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import java.util.concurrent.ConcurrentHashMap
 import androidx.core.app.NotificationCompat
@@ -188,6 +191,9 @@ private enum BackgroundActivityAndroidHost {
     static let states: ConcurrentHashMap<String, String> = ConcurrentHashMap<String, String>()
 
     static func begin(_ request: BackgroundActivityRequest) async throws -> String {
+        guard !request.name.isEmpty, request.notificationID != 0 else {
+            throw BackgroundActivityError(errorDescription: "A foreground activity needs a name and a nonzero notification ID.")
+        }
         let identifier = UUID().uuidString
         let context = ProcessInfo.processInfo.androidContext.applicationContext
         let intent = BackgroundActivityService.intent(context: context)
@@ -203,6 +209,9 @@ private enum BackgroundActivityAndroidHost {
         states.put(identifier, "starting")
         var dispatched = false
         do {
+            // Channel registration can involve package lookups and Binder calls. Do it before the promotion deadline starts.
+            BackgroundActivityService.createNotificationChannel(request.notificationChannelID, context: context)
+            intent.putExtra(BackgroundActivityService.extraChannelPrepared, true)
             ContextCompat.startForegroundService(context, intent)
             dispatched = true
             // Await ServiceCompat.startForeground, not merely intent dispatch.
@@ -217,8 +226,9 @@ private enum BackgroundActivityAndroidHost {
             throw BackgroundActivityError(errorDescription: "Foreground service startup timed out")
         } catch {
             if dispatched {
-                let state = states.get(identifier) ?? "ended"
-                if state == "starting" || state == "running" { states.put(identifier, "cancelled") }
+                if !states.replace(identifier, "starting", "cancelled") {
+                    states.replace(identifier, "running", "cancelled")
+                }
                 end(identifier)
             } else {
                 states.remove(identifier)
@@ -252,6 +262,7 @@ class BackgroundActivityService: Service {
     static let extraReason = "tools.skip.device.background_activity.reason"
     static let extraDetail = "tools.skip.device.background_activity.detail"
     static let extraChannelID = "tools.skip.device.background_activity.channel_id"
+    static let extraChannelPrepared = "tools.skip.device.background_activity.channel_prepared"
     static let extraNotificationID = "tools.skip.device.background_activity.notification_id"
     static let extraIconResourceName = "tools.skip.device.background_activity.icon_resource_name"
 
@@ -280,38 +291,69 @@ class BackgroundActivityService: Service {
         let action = intent.getAction()
         let identifier = intent.getStringExtra(Self.extraIdentifier) ?? ""
         if action == Self.actionBegin {
-            guard let request = request(from: intent) else {
-                stopSelf(startId)
-                return Service.START_NOT_STICKY
-            }
-            guard BackgroundActivityAndroidHost.states.get(identifier) == "starting" else {
-                if activeRequests.isEmpty { stopSelf() }
-                return Service.START_NOT_STICKY
-            }
-            activeRequests[identifier] = request
-            do {
-                try startForeground(for: preferredRequest(fallback: request))
-                updateWakeLock()
-                BackgroundActivityAndroidHost.states.put(identifier, "running")
-            } catch {
-                activeRequests[identifier] = nil
-                BackgroundActivityAndroidHost.states.put(identifier, "failed: \(error)")
-                updateWakeLock()
-                if activeRequests.isEmpty { stopSelf() }
-            }
+            beginActivity(identifier, intent: intent, startId: startId)
         } else if action == Self.actionEnd {
-            activeRequests[identifier] = nil
             BackgroundActivityAndroidHost.states.remove(identifier)
-            updateWakeLock()
-            if let request = activeRequests.values.first {
-                try? startForeground(for: preferredRequest(fallback: request))
-            } else {
-                ServiceCompat.stopForeground(self, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
+            finishActivity(identifier, startId: startId)
         }
 
         return Service.START_NOT_STICKY
+    }
+
+    /// Honor the foreground start even when the caller cancelled or its process died before delivery.
+    private func beginActivity(_ identifier: String, intent: Intent, startId: Int) {
+        let request = request(from: intent)
+        let needsPromotion = activeRequests.isEmpty
+        let states = BackgroundActivityAndroidHost.states
+        do {
+            // A pending intent from an older caller may predate channel registration at dispatch.
+            if !intent.getBooleanExtra(Self.extraChannelPrepared, false) {
+                Self.createNotificationChannel(request.notificationChannelID, context: self)
+            }
+            if needsPromotion {
+                let notification = NotificationCompat.Builder(self, request.notificationChannelID)
+                    .setSmallIcon(android.R.drawable.stat_sys_upload)
+                    .setContentTitle(request.name)
+                    .setOngoing(true)
+                    .build()
+                ServiceCompat.startForeground(self, request.notificationID, notification, BackgroundActivity.serviceType(for: request.reason))
+            }
+            guard states.get(identifier) == "starting" else {
+                if needsPromotion { stopSelf(startId) }
+                return
+            }
+            activeRequests[identifier] = request
+            if !needsPromotion {
+                try startForeground(for: preferredRequest(fallback: request))
+            }
+            updateWakeLock()
+            guard states.replace(identifier, "starting", "running") else {
+                finishActivity(identifier, startId: startId)
+                return
+            }
+            if needsPromotion {
+                // Add the launch intent, app icon and optional custom controls after promotion.
+                Handler(Looper.getMainLooper()).post {
+                    if self.activeRequests.count == 1 && self.activeRequests[identifier] != nil {
+                        try? self.startForeground(for: request)
+                    }
+                }
+            }
+        } catch {
+            states.replace(identifier, "starting", "failed: \(error)")
+            finishActivity(identifier, startId: startId)
+        }
+    }
+
+    /// Release this request without stopping a newer start already queued by Android.
+    private func finishActivity(_ identifier: String, startId: Int) {
+        activeRequests[identifier] = nil
+        updateWakeLock()
+        if let request = activeRequests.values.first {
+            try? startForeground(for: preferredRequest(fallback: request))
+        } else {
+            stopSelf(startId)
+        }
     }
 
     override func onTimeout(startId: Int) {
@@ -324,10 +366,8 @@ class BackgroundActivityService: Service {
         stopSelf(startId)
     }
 
-    private func request(from intent: Intent) -> BackgroundActivityRequest? {
-        guard let name = intent.getStringExtra(Self.extraName), !name.isEmpty else {
-            return nil
-        }
+    private func request(from intent: Intent) -> BackgroundActivityRequest {
+        let name = intent.getStringExtra(Self.extraName) ?? getPackageName()
         let reasonRawValue = intent.getStringExtra(Self.extraReason) ?? BackgroundActivityReason.shortCriticalWork.rawValue
         let reason = BackgroundActivityReason(rawValue: reasonRawValue) ?? BackgroundActivityReason.shortCriticalWork
         let detail = intent.getStringExtra(Self.extraDetail) ?? ""
@@ -389,7 +429,6 @@ class BackgroundActivityService: Service {
     }
 
     private func startForeground(for request: BackgroundActivityRequest) throws {
-        createNotificationChannel(request.notificationChannelID)
         let notification = AndroidBackgroundActivityNotifications.build(request.notificationID, notificationBuilder(for: request))
         var serviceType = 0
         for active in activeRequests.values {
@@ -398,10 +437,11 @@ class BackgroundActivityService: Service {
         ServiceCompat.startForeground(self, request.notificationID, notification, serviceType)
     }
 
-    private func createNotificationChannel(_ channelID: String) {
+    /// Register the persistent notification channel before asking Android to start the service.
+    static func createNotificationChannel(_ channelID: String, context: Context) {
         if Build.VERSION.SDK_INT >= Build.VERSION_CODES.O {
-            let notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            let appName = getApplicationInfo().loadLabel(getPackageManager()).toString()
+            let notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            let appName = context.getApplicationInfo().loadLabel(context.getPackageManager()).toString()
             notificationManager.createNotificationChannel(NotificationChannel(channelID, appName, NotificationManager.IMPORTANCE_LOW))
         }
     }
