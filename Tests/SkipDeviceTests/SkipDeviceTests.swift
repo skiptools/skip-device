@@ -140,11 +140,27 @@ final class SkipDeviceTests: XCTestCase {
     }
 
     #if SKIP
-    func testMonitorStartsAtEveryQualityOnThisAPILevel() throws {
+    func testRequestingUpdatesWorksAtEveryQualityOnThisAPILevel() throws {
+        let context = ProcessInfo.processInfo.androidContext
+        do {
+            let automation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getUiAutomation()
+            automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_FINE_LOCATION)
+            automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        } catch {
+        }
+        let locationManager = context.getSystemService(android.content.Context.LOCATION_SERVICE) as! LocationManager
         for quality in [LocationQuality.platformDefault, LocationQuality.lowPower, LocationQuality.balanced, LocationQuality.highAccuracy, LocationQuality.navigation] {
-            let locationProvider = LocationProvider()
-            let _ = locationProvider.monitor(quality: quality)
-            locationProvider.stop()
+            let listener = LocListener()
+            LocationProvider.requestLocationUpdates(locationManager, quality: quality, interval: 1.0, minimumInterval: 0.0, listener: listener)
+            locationManager.removeUpdates(listener)
+        }
+    }
+
+    func testLegacyProviderIsOneThisDeviceHas() throws {
+        let locationManager = ProcessInfo.processInfo.androidContext.getSystemService(android.content.Context.LOCATION_SERVICE) as! LocationManager
+        let providers = locationManager.getAllProviders()
+        for quality in [LocationQuality.platformDefault, LocationQuality.lowPower, LocationQuality.balanced, LocationQuality.highAccuracy, LocationQuality.navigation] {
+            XCTAssertTrue(providers.contains(LocationProvider.legacyProvider(for: quality, in: locationManager)))
         }
     }
 
