@@ -3,6 +3,9 @@ import XCTest
 import OSLog
 import Foundation
 @testable import SkipDevice
+#if SKIP
+import android.location.LocationManager
+#endif
 
 let logger: Logger = Logger(subsystem: "SkipDevice", category: "Tests")
 
@@ -135,4 +138,38 @@ final class SkipDeviceTests: XCTestCase {
         let location = try await lp.fetchCurrentLocation()
         XCTAssertNotEqual(0.0, location.latitude)
     }
+
+    #if SKIP
+    func testRequestingUpdatesWorksAtEveryQualityOnThisAPILevel() throws {
+        let context = ProcessInfo.processInfo.androidContext
+        do {
+            let automation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getUiAutomation()
+            automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_FINE_LOCATION)
+            automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        } catch {
+        }
+        let locationManager = context.getSystemService(android.content.Context.LOCATION_SERVICE) as! LocationManager
+        for quality in [LocationQuality.platformDefault, LocationQuality.lowPower, LocationQuality.balanced, LocationQuality.highAccuracy, LocationQuality.navigation] {
+            let listener = LocListener()
+            LocationProvider.requestLocationUpdates(locationManager, quality: quality, interval: 1.0, minimumInterval: 0.0, listener: listener)
+            locationManager.removeUpdates(listener)
+        }
+    }
+
+    func testLegacyProviderIsOneThisDeviceHas() throws {
+        let locationManager = ProcessInfo.processInfo.androidContext.getSystemService(android.content.Context.LOCATION_SERVICE) as! LocationManager
+        let providers = locationManager.getAllProviders()
+        for quality in [LocationQuality.platformDefault, LocationQuality.lowPower, LocationQuality.balanced, LocationQuality.highAccuracy, LocationQuality.navigation] {
+            XCTAssertTrue(providers.contains(LocationProvider.legacyProvider(for: quality, in: locationManager)))
+        }
+    }
+
+    func testListenerSurvivesTheProviderSwitchingOffAndOn() {
+        let listener = LocListener()
+        listener.onProviderDisabled(LocationManager.GPS_PROVIDER)
+        listener.onProviderEnabled(LocationManager.GPS_PROVIDER)
+        listener.onProviderDisabled(LocationManager.NETWORK_PROVIDER)
+        listener.onProviderEnabled(LocationManager.NETWORK_PROVIDER)
+    }
+    #endif
 }
