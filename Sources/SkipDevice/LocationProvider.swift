@@ -142,10 +142,11 @@ public final class LocationProvider: NSObject, @unchecked Sendable {
     /// Below API 31, `LocationRequest.Builder` does not exist: touching it throws
     /// `NoClassDefFoundError`, which the bridge turns into a crash. There the pre-31
     /// `requestLocationUpdates(provider, minTimeMs, minDistanceM, listener, looper)` is used instead,
-    /// with the GPS provider for accurate requests and the network provider, when the device has
-    /// one, for ``LocationQuality/balanced`` and ``LocationQuality/lowPower``. That overload has no
-    /// quality setting and no separate minimum interval, so `minimumInterval` is ignored there.
-    private static func requestLocationUpdates(_ locationManager: LocationManager, quality: LocationQuality, interval: TimeInterval, minimumInterval: TimeInterval, listener: LocListener) {
+    /// with the GPS provider for ``LocationQuality/highAccuracy`` and ``LocationQuality/navigation``
+    /// and the network provider for the other qualities, falling back to whichever of the two is
+    /// switched on (see ``legacyProvider(for:in:)``). That overload has no quality setting and no
+    /// separate minimum interval, so `minimumInterval` is ignored there.
+    static func requestLocationUpdates(_ locationManager: LocationManager, quality: LocationQuality, interval: TimeInterval, minimumInterval: TimeInterval, listener: LocListener) {
         if android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S {
             let request = locationRequest(quality: quality, interval: interval, minimumInterval: minimumInterval)
             locationManager.requestLocationUpdates(LocationManager.FUSED_PROVIDER, request, ProcessInfo.processInfo.androidContext.mainExecutor, listener)
@@ -156,16 +157,27 @@ public final class LocationProvider: NSObject, @unchecked Sendable {
         }
     }
 
-    private static func legacyProvider(for quality: LocationQuality, in locationManager: LocationManager) -> String {
-        switch quality {
-        case .lowPower, .balanced:
-            if locationManager.getAllProviders().contains(LocationManager.NETWORK_PROVIDER) {
-                return LocationManager.NETWORK_PROVIDER
-            }
-            return LocationManager.GPS_PROVIDER
-        default:
-            return LocationManager.GPS_PROVIDER
+    /// The provider the pre-API 31 path registers with for `quality`.
+    ///
+    /// ``LocationQuality/highAccuracy`` and ``LocationQuality/navigation`` prefer GPS; the other
+    /// qualities, ``LocationQuality/platformDefault`` included, prefer the network provider, as the
+    /// fused provider's default `QUALITY_BALANCED_POWER_ACCURACY` does on API 31 and later. If the
+    /// preferred provider is missing or switched off and the other one is on, the other one is
+    /// used, so a request never sits on a provider that cannot deliver while another one could.
+    /// With neither on, the preferred provider is returned (GPS if the device has no network
+    /// provider), so updates start once location comes back on.
+    static func legacyProvider(for quality: LocationQuality, in locationManager: LocationManager) -> String {
+        let providers = locationManager.getAllProviders()
+        let hasNetwork = providers.contains(LocationManager.NETWORK_PROVIDER)
+        let hasGPS = providers.contains(LocationManager.GPS_PROVIDER)
+        let prefersGPS = quality == LocationQuality.highAccuracy || quality == LocationQuality.navigation
+        let preferred = (prefersGPS && hasGPS) || hasNetwork == false ? LocationManager.GPS_PROVIDER : LocationManager.NETWORK_PROVIDER
+        let other = preferred == LocationManager.GPS_PROVIDER ? LocationManager.NETWORK_PROVIDER : LocationManager.GPS_PROVIDER
+        let otherExists = other == LocationManager.GPS_PROVIDER ? hasGPS : hasNetwork
+        if locationManager.isProviderEnabled(preferred) == false && otherExists && locationManager.isProviderEnabled(other) {
+            return other
         }
+        return preferred
     }
     #endif
 
@@ -183,6 +195,9 @@ public final class LocationProvider: NSObject, @unchecked Sendable {
     ///     *fast* side only: it is a rate limiter, and does not stop the platform delivering more
     ///     slowly than `interval`. Pass `0` (the default) to leave the platform's own default (a
     ///     sixth of `interval`) in place. Ignored on Darwin, which has no equivalent knob.
+    ///
+    /// Below Android 12 (API 31) there is no fused `LocationRequest`: `quality` only chooses
+    /// between the GPS and network providers, and `minimumInterval` is ignored.
     public func monitor(quality: LocationQuality = .platformDefault, interval: TimeInterval = 1.0, minimumInterval: TimeInterval = 0.0) -> AsyncThrowingStream<LocationEvent, Error> {
         logger.debug("starting location monitor quality=\(quality.rawValue) interval=\(interval) minimumInterval=\(minimumInterval)")
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: LocationEvent.self)
@@ -302,6 +317,7 @@ public final class LocationProvider: NSObject, @unchecked Sendable {
         // first fix regardless, so it only governs how quickly that first fix arrives.
         let location = suspendCancellableCoroutine { continuation in
             locationListener.callback = {
+                locationListener.callback = { _ in }
                 locationManager.removeUpdates(locationListener)
                 continuation.resume($0)
             }
