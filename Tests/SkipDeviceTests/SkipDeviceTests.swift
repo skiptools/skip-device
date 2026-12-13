@@ -142,12 +142,9 @@ final class SkipDeviceTests: XCTestCase {
     #if SKIP
     func testRequestingUpdatesWorksAtEveryQualityOnThisAPILevel() throws {
         let context = ProcessInfo.processInfo.androidContext
-        do {
-            let automation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getUiAutomation()
-            automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_FINE_LOCATION)
-            automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_COARSE_LOCATION)
-        } catch {
-        }
+        let automation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getUiAutomation()
+        automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_FINE_LOCATION)
+        automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_COARSE_LOCATION)
         let locationManager = context.getSystemService(android.content.Context.LOCATION_SERVICE) as! LocationManager
         for quality in [LocationQuality.platformDefault, LocationQuality.lowPower, LocationQuality.balanced, LocationQuality.highAccuracy, LocationQuality.navigation] {
             let listener = LocListener()
@@ -164,6 +161,8 @@ final class SkipDeviceTests: XCTestCase {
         }
     }
 
+    // No assertions: a regression guard for API 28 and 29, where these callbacks have no default
+    // body and the call throws AbstractMethodError if LocListener does not override them.
     func testListenerSurvivesTheProviderSwitchingOffAndOn() {
         let listener = LocListener()
         listener.onProviderDisabled(LocationManager.GPS_PROVIDER)
