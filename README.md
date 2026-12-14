@@ -1,7 +1,7 @@
 # SkipDevice
 
 The SkipDevice module is a dual-platform [Skip](https://skip.dev) framework that provides access to
-network reachability, device identity, location services, app runtime events, finite background activity,
+network reachability, Wi-Fi and VPN status, device identity, location services, app runtime events, finite background activity,
 and device sensor data (accelerometer, gyroscope, magnetometer, and barometer).
 
 On Apple platforms, the module wraps platform APIs such as
@@ -78,7 +78,29 @@ import SkipDevice
 let isReachable = NetworkReachability.isNetworkReachable
 ```
 
-### Network Reachability Permissions
+## Wi-Fi and VPN Status
+
+Use these independent snapshots when you need to check the current network.
+A device can be on Wi-Fi while a VPN carries the app's traffic.
+
+```swift
+let onWiFi = await NetworkStatus.isWiFiConnected()
+let vpn = await NetworkStatus.vpnStatus()
+```
+
+On Android (API 23 and later), `vpnStatus()` checks the default network's VPN
+transport. Apple platforms use the preferred interface's type as a clue.
+A virtual or unknown interface (`.other`) may have other causes.
+
+- `.detected` means the platform check found evidence of a VPN.
+- `.notDetected` means the check found no evidence of a VPN.
+- `.unknown` means the default network could not be assessed.
+
+Neither check identifies installed VPN apps or determines the route to a
+particular destination. Without Android's network permission, `vpnStatus()`
+returns `.unknown` and `isWiFiConnected()` returns `false`.
+
+### Network Permissions
 
 | Platform | Requirement |
 |---|---|
@@ -645,7 +667,7 @@ Set `android:required="false"` so the app can still be installed on devices with
 
 | Capability | iOS Declaration | iOS Runtime | Android Declaration | Android Runtime |
 |---|---|---|---|---|
-| Network Reachability | None | None | `ACCESS_NETWORK_STATE` | None |
+| Network Reachability, Wi-Fi and VPN Status | None | None | `ACCESS_NETWORK_STATE` | None |
 | Device Identity | None | None | None | None |
 | Location | `NSLocationWhenInUseUsageDescription` | Yes (via `PermissionManager`) | `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` | Yes (via `PermissionManager`) |
 | Application Runtime Events | None | None | None | None |
@@ -660,6 +682,7 @@ Set `android:required="false"` so the app can still be installed on devices with
 | API | Event / Value Type | Key Properties | `isAvailable` | `updateInterval` |
 |---|---|---|---|---|
 | `NetworkReachability` | -- | `.isNetworkReachable: Bool` (static) | -- | -- |
+| `NetworkStatus` | `VPNStatus`, `Bool` | `vpnStatus()`, `isWiFiConnected()` (static, async) | -- | -- |
 | `DeviceIdentity` | `DeviceIdentity` | `.current`, name, model, system, vendor, Android build fields | -- | -- |
 | `LocationProvider` | `LocationEvent` | latitude, longitude, altitude, speed, course, accuracy | Yes | No (1s default) |
 | `ApplicationRuntimeProvider` | `ApplicationLifecycleEvent`, `MemoryPressureEvent` | lifecycle phase/kind, memory pressure level | -- | -- |
