@@ -233,7 +233,10 @@ Convert coordinates into place names and addresses (reverse geocoding), and plac
 
 | | iOS | Android |
 |---|---|---|
-| API | [MKReverseGeocodingRequest](https://developer.apple.com/documentation/mapkit/mkreversegeocodingrequest) / [MKGeocodingRequest](https://developer.apple.com/documentation/mapkit/mkgeocodingrequest) on iOS 26+, [CLGeocoder](https://developer.apple.com/documentation/corelocation/clgeocoder) on earlier versions | [Geocoder](https://developer.android.com/reference/android/location/Geocoder) |
+| API | [MKReverseGeocodingRequest](https://developer.apple.com/documentation/mapkit/mkreversegeocodingrequest) / [MKGeocodingRequest](https://developer.apple.com/documentation/mapkit/mkgeocodingrequest) on iOS 26+, [CLGeocoder](https://developer.apple.com/documentation/corelocation/clgeocoder) on earlier versions | [Geocoder](https://developer.android.com/reference/android/location/Geocoder) (listener API on API 33+, blocking API on a background thread below that) |
+
+`CLGeocoder` is deprecated from iOS 26 in favor of MapKit, so it is only used on earlier versions.
+The MapKit path is compiled only with Xcode 26 or later (Swift 6.2); older Xcode versions build the `CLGeocoder` path alone.
 
 ### Reverse Geocoding
 
@@ -241,7 +244,7 @@ Convert coordinates into place names and addresses (reverse geocoding), and plac
 import SkipDevice
 
 let location = try await LocationProvider().fetchCurrentLocation()
-let places = try await GeocodingProvider().reverseGeocode(latitude: location.latitude, longitude: location.longitude)
+let places = try await GeocodingProvider().reverseGeocode(latitude: location.latitude, longitude: location.longitude, maxResults: 1)
 if let place = places.first {
     print("\(place.subLocality ?? ""), \(place.locality ?? "")")
 }
@@ -258,27 +261,56 @@ for place in places {
 }
 ```
 
-Both methods return an empty array when nothing matches, and throw a `GeocodingError` when the lookup itself fails.
+Both methods take a `maxResults` (default 5) and return an empty array when nothing matches.
+iOS usually returns a single place for a reverse lookup, and returns a named place (such as "North Atlantic Ocean") where Android returns nothing.
 Geocoding services are rate-limited on both platforms, so debounce lookups made while the user is typing.
 `isAvailable` is `false` on Android devices without a geocoding backend (such as devices without Google Play services).
 
+### Geocoding Errors
+
+Every failed lookup throws a `GeocodingError` on both platforms; cancelling the task still throws a cancellation error.
+Its `code` says what went wrong:
+
+| Code | Meaning | iOS source | Android source |
+|---|---|---|---|
+| `.network` | The service could not be reached | `CLError.network`, `MKError.serverFailure`, `URLError` | `IOException`, `GeocodeListener.onError` |
+| `.throttled` | Too many requests; try again later | `MKError.loadingThrottled` (iOS 26+) | – |
+| `.invalidInput` | The request was invalid, such as a coordinate out of range | checked before the lookup | `IllegalArgumentException` |
+| `.unavailable` | The device has no geocoding service | – | `Geocoder.isPresent()` is `false` |
+| `.unknown` | Any other failure | other `CLError` / `MKError` | other exceptions |
+
+Before iOS 26, `CLGeocoder` reports rate limiting and rejected requests as `CLError.network`, so they surface as `.network`.
+
+```swift
+do {
+    let places = try await GeocodingProvider().geocode(address: query)
+} catch let error as GeocodingError where error.code == .network {
+    // offline: try again later
+}
+```
+
 ### GeocodedPlace Properties
 
-Apart from the coordinate, every property is optional. Which ones are set depends on the place and the platform:
-on iOS 26 and later, MapKit no longer provides the neighborhood, state, or postal code as separate fields.
+Apart from the coordinate, every property is optional, and which ones are set depends on the place.
 
-| Property | Type | Description | Android | iOS < 26 | iOS 26+ |
-|---|---|---|---|---|---|
-| `latitude` | `Double` | Latitude in degrees | ✓ | ✓ | ✓ |
-| `longitude` | `Double` | Longitude in degrees | ✓ | ✓ | ✓ |
-| `name` | `String?` | Name of the place, landmark, or street address | ✓ | ✓ | ✓ |
-| `formattedAddress` | `String?` | Full address on a single line | ✓ | ✓ | ✓ |
-| `subLocality` | `String?` | Neighborhood or district | ✓ | ✓ | – |
-| `locality` | `String?` | City | ✓ | ✓ | ✓ |
-| `administrativeArea` | `String?` | State or province | ✓ | ✓ | – |
-| `postalCode` | `String?` | Postal or ZIP code | ✓ | ✓ | – |
-| `country` | `String?` | Localized country name | ✓ | ✓ | ✓ |
-| `countryCode` | `String?` | ISO 3166-1 alpha-2 country code | ✓ | ✓ | ✓ |
+| Property | Type | Description |
+|---|---|---|
+| `latitude` | `Double` | Latitude in degrees |
+| `longitude` | `Double` | Longitude in degrees |
+| `name` | `String?` | Name of the place, landmark, or street address |
+| `formattedAddress` | `String?` | Full address on a single line |
+| `subLocality` | `String?` | Neighborhood or district |
+| `locality` | `String?` | City |
+| `administrativeArea` | `String?` | State or province |
+| `postalCode` | `String?` | Postal or ZIP code |
+| `country` | `String?` | Localized country name |
+| `countryCode` | `String?` | ISO 3166-1 alpha-2 country code |
+
+Platform differences:
+
+- `administrativeArea` is the full name on Android (`"Karnataka"`), but usually the abbreviation on iOS (`"KA"`).
+- On iOS 26+, MapKit's new address types have no separate neighborhood, state, or postal code. These three fields are read from `MKMapItem.placemark`, which is deprecated in iOS 26 but still provided; they will be `nil` if a future iOS stops providing it.
+- Android's `Address.featureName` is often only a house number or postal code. In that case `name` is the house number and street (`"221 80 Feet Road"`), or the start of the first address line when there is no street.
 
 ### Geocoding Permissions
 
