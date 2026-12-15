@@ -15,7 +15,9 @@ import Network
 
 /// Evidence of a VPN on the app's default network at the time of a check.
 public enum VPNStatus: String, Sendable {
-    /// Android reports a VPN transport, or the preferred Apple interface is virtual or unknown.
+    /// The check found evidence of a VPN. Android explicitly reports a VPN transport.
+    /// On Apple platforms, the preferred interface has type `.other`, which can
+    /// indicate a virtual or unrecognized interface even when no VPN is active.
     case detected
     /// The check found no VPN evidence. Individual destinations may still use a VPN.
     case notDetected
@@ -27,9 +29,10 @@ public enum VPNStatus: String, Sendable {
 public final class NetworkStatus {
     private init() {}
 
-    /// Checks the app's default network without identifying installed VPN apps.
-    /// Apple's preferred interface is a heuristic and can produce false positives.
-    /// Android requires ACCESS_NETWORK_STATE and returns unknown without it.
+    /// Checks the app's default network for evidence of a VPN.
+    /// On Apple platforms, `.detected` is a best guess based on the preferred interface.
+    /// On Android, the check returns `.unknown` below API 23 or without `ACCESS_NETWORK_STATE`.
+    /// With split tunneling, a specific destination may use a different route.
     public static func vpnStatus() async -> VPNStatus {
         #if SKIP
         guard Build.VERSION.SDK_INT >= Build.VERSION_CODES.M,

@@ -88,17 +88,24 @@ let onWiFi = await NetworkStatus.isWiFiConnected()
 let vpn = await NetworkStatus.vpnStatus()
 ```
 
-On Android (API 23 and later), `vpnStatus()` checks the default network's VPN
-transport. Apple platforms use the preferred interface's type as a clue.
-A virtual or unknown interface (`.other`) may have other causes.
+`vpnStatus()` returns `.detected` when it finds evidence of a VPN on the
+app's default network. The strength of that evidence varies by platform.
 
-- `.detected` means the platform check found evidence of a VPN.
-- `.notDetected` means the check found no evidence of a VPN.
-- `.unknown` means the default network could not be assessed.
+- On **Android (API 23 and later)**, the check returns `.detected` when the OS
+  explicitly reports [`TRANSPORT_VPN`](https://developer.android.com/reference/android/net/NetworkCapabilities#TRANSPORT_VPN)
+  on the app's default network.
+- On **Apple platforms**, the check returns `.detected` when the preferred
+  interface has type [`.other`](https://developer.apple.com/documentation/network/nwinterface/interfacetype),
+  which includes both virtual and unrecognized interfaces. This can produce
+  a positive result even when no VPN is active.
 
-Neither check identifies installed VPN apps or determines the route to a
-particular destination. Without Android's network permission, `vpnStatus()`
-returns `.unknown` and `isWiFiConnected()` returns `false`.
+`.notDetected` means the check found no VPN evidence. With split tunneling,
+some destinations may still use a VPN. Neither check determines the route to
+a specific destination or identifies installed VPN apps.
+
+`.unknown` means the app could not assess its default network. On Android,
+this includes API levels below 23. Without `ACCESS_NETWORK_STATE`,
+`vpnStatus()` returns `.unknown` and `isWiFiConnected()` returns `false`.
 
 ### Network Permissions
 
