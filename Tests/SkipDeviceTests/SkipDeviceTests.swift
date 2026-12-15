@@ -1,5 +1,4 @@
 // Copyright 2025–2026 Skip
-// SPDX-License-Identifier: MPL-2.0
 import XCTest
 import OSLog
 import Foundation
@@ -11,6 +10,7 @@ import CoreLocation
 import MapKit
 #endif
 #else
+import android.location.LocationManager
 import kotlinx.coroutines.suspendCancellableCoroutine
 #endif
 
@@ -43,6 +43,13 @@ final class SkipDeviceTests: XCTestCase {
         XCTAssertNotNil(identity.systemName)
     }
 
+    func testDeviceLanguagePreferencesAreAvailable() {
+        let languages = DeviceLanguagePreferences.current
+
+        XCTAssertFalse(languages.isEmpty)
+        XCTAssertEqual(languages, Locale.preferredLanguages)
+    }
+
     func testBackgroundActivityRequestDefaults() {
         let request = BackgroundActivityRequest(name: "Sync")
         XCTAssertEqual(request.name, "Sync")
@@ -51,6 +58,16 @@ final class SkipDeviceTests: XCTestCase {
         XCTAssertEqual(request.notificationChannelID, "tools.skip.device.background_activity")
         XCTAssertEqual(request.notificationID, 41_001)
         XCTAssertEqual(request.notificationIconResourceName, "ic_notification")
+        XCTAssertFalse(request.requiresAndroidWakeLock)
+    }
+
+    func testAndroidStatusForUnknownActivity() {
+        let status = BackgroundActivity.androidStatus(for: "unknown-activity")
+        #if os(Android) || SKIP
+        XCTAssertEqual(status, "ended")
+        #else
+        XCTAssertEqual(status, "unavailable")
+        #endif
     }
 
     func testBackgroundActivityRequestCustomValues() {
@@ -60,7 +77,8 @@ final class SkipDeviceTests: XCTestCase {
             detail: "Streaming to a receiver",
             notificationChannelID: "custom.channel",
             notificationID: 7,
-            notificationIconResourceName: "custom_icon"
+            notificationIconResourceName: "custom_icon",
+            requiresAndroidWakeLock: true
         )
         XCTAssertEqual(request.name, "Proxy media")
         XCTAssertEqual(request.reason, BackgroundActivityReason.localNetworkTransfer)
@@ -68,6 +86,7 @@ final class SkipDeviceTests: XCTestCase {
         XCTAssertEqual(request.notificationChannelID, "custom.channel")
         XCTAssertEqual(request.notificationID, 7)
         XCTAssertEqual(request.notificationIconResourceName, "custom_icon")
+        XCTAssertTrue(request.requiresAndroidWakeLock)
     }
 
     func testApplicationRuntimeProviderPublishesLifecycleEvents() async {
@@ -348,4 +367,37 @@ final class SkipDeviceTests: XCTestCase {
         let location = try await lp.fetchCurrentLocation()
         XCTAssertNotEqual(0.0, location.latitude)
     }
+
+    #if SKIP
+    func testRequestingUpdatesWorksAtEveryQualityOnThisAPILevel() throws {
+        let context = ProcessInfo.processInfo.androidContext
+        let automation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getUiAutomation()
+        automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_FINE_LOCATION)
+        automation.grantRuntimePermission(context.getPackageName(), android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        let locationManager = context.getSystemService(android.content.Context.LOCATION_SERVICE) as! LocationManager
+        for quality in [LocationQuality.platformDefault, LocationQuality.lowPower, LocationQuality.balanced, LocationQuality.highAccuracy, LocationQuality.navigation] {
+            let listener = LocListener()
+            LocationProvider.requestLocationUpdates(locationManager, quality: quality, interval: 1.0, minimumInterval: 0.0, listener: listener)
+            locationManager.removeUpdates(listener)
+        }
+    }
+
+    func testLegacyProviderIsOneThisDeviceHas() throws {
+        let locationManager = ProcessInfo.processInfo.androidContext.getSystemService(android.content.Context.LOCATION_SERVICE) as! LocationManager
+        let providers = locationManager.getAllProviders()
+        for quality in [LocationQuality.platformDefault, LocationQuality.lowPower, LocationQuality.balanced, LocationQuality.highAccuracy, LocationQuality.navigation] {
+            XCTAssertTrue(providers.contains(LocationProvider.legacyProvider(for: quality, in: locationManager)))
+        }
+    }
+
+    // No assertions: a regression guard for API 28 and 29, where these callbacks have no default
+    // body and the call throws AbstractMethodError if LocListener does not override them.
+    func testListenerSurvivesTheProviderSwitchingOffAndOn() {
+        let listener = LocListener()
+        listener.onProviderDisabled(LocationManager.GPS_PROVIDER)
+        listener.onProviderEnabled(LocationManager.GPS_PROVIDER)
+        listener.onProviderDisabled(LocationManager.NETWORK_PROVIDER)
+        listener.onProviderEnabled(LocationManager.NETWORK_PROVIDER)
+    }
+    #endif
 }

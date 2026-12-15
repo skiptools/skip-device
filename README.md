@@ -1,7 +1,7 @@
 # SkipDevice
 
 The SkipDevice module is a dual-platform [Skip](https://skip.dev) framework that provides access to
-network reachability, device identity, location services, geocoding, app runtime events, finite background activity,
+network reachability, Wi-Fi and VPN status, device identity, location services, app runtime events, finite background activity,
 and device sensor data (accelerometer, gyroscope, magnetometer, and barometer).
 
 On Apple platforms, the module wraps platform APIs such as
@@ -78,7 +78,36 @@ import SkipDevice
 let isReachable = NetworkReachability.isNetworkReachable
 ```
 
-### Network Reachability Permissions
+## Wi-Fi and VPN Status
+
+Use these independent snapshots when you need to check the current network.
+A device can be on Wi-Fi while a VPN carries the app's traffic.
+
+```swift
+let onWiFi = await NetworkStatus.isWiFiConnected()
+let vpn = await NetworkStatus.vpnStatus()
+```
+
+`vpnStatus()` returns `.detected` when it finds evidence of a VPN on the
+app's default network. The strength of that evidence varies by platform.
+
+- On **Android (API 23 and later)**, the check returns `.detected` when the OS
+  explicitly reports [`TRANSPORT_VPN`](https://developer.android.com/reference/android/net/NetworkCapabilities#TRANSPORT_VPN)
+  on the app's default network.
+- On **Apple platforms**, the check returns `.detected` when the preferred
+  interface has type [`.other`](https://developer.apple.com/documentation/network/nwinterface/interfacetype),
+  which includes both virtual and unrecognized interfaces. This can produce
+  a positive result even when no VPN is active.
+
+`.notDetected` means the check found no VPN evidence. With split tunneling,
+some destinations may still use a VPN. Neither check determines the route to
+a specific destination or identifies installed VPN apps.
+
+`.unknown` means the app could not assess its default network. On Android,
+this includes API levels below 23. Without `ACCESS_NETWORK_STATE`,
+`vpnStatus()` returns `.unknown` and `isWiFiConnected()` returns `false`.
+
+### Network Permissions
 
 | Platform | Requirement |
 |---|---|
@@ -123,6 +152,17 @@ print(identity.model ?? "Unknown model")
 | `brand` | Android `Build.BRAND` when available |
 | `device` | Android `Build.DEVICE` when available |
 | `product` | Android `Build.PRODUCT` when available |
+
+## Language Preferences
+
+Read the user's preferred languages in priority order as BCP-47 tags.
+
+```swift
+import SkipDevice
+
+let languages = DeviceLanguagePreferences.current
+// For example: ["en-US", "fr-CA"]
+```
 
 ## Location
 
@@ -390,6 +430,7 @@ Use `do` / `catch` or task cancellation handling in app code so `BackgroundActiv
 | `notificationChannelID` | `tools.skip.device.background_activity` | Android notification channel identifier |
 | `notificationID` | `41001` | Android foreground notification identifier |
 | `notificationIconResourceName` | `ic_notification` | Android drawable resource name for the foreground notification icon |
+| `requiresAndroidWakeLock` | `false` | Keeps the CPU awake on Android while this activity runs. Requires `android.permission.WAKE_LOCK`. |
 
 ### Background Activity Reasons
 
@@ -404,11 +445,69 @@ On iOS and tvOS, `BackgroundActivity` wraps `UIApplication.beginBackgroundTask(w
 
 On Android, `BackgroundActivity` starts `skip.device.BackgroundActivityService` as a foreground service. Android 15 limits `dataSync` and `mediaProcessing` foreground services to 6 hours per 24 hours; the service implements `Service.onTimeout(int, int)` and stops promptly when Android reports a timeout.
 
+### Android wake locks and activity status
+
+Set `requiresAndroidWakeLock: true` when a transfer needs the CPU to stay awake. On Android,
+`begin` returns the activity identifier after the service enters the foreground and acquires
+any requested lock. It throws on startup failure or a ten-second acknowledgement timeout.
+Overlapping requests combine their service types and share one lock until the last request
+that needs it ends.
+
+```swift
+let request = BackgroundActivityRequest(name: "Transfer", reason: .localNetworkTransfer,
+                                        notificationID: 42, requiresAndroidWakeLock: true)
+let activityID = try await BackgroundActivity.begin(request)
+let status = BackgroundActivity.androidStatus(for: activityID)
+// End the activity when the transfer finishes, including on error or cancellation.
+await BackgroundActivity.end(activityID)
+```
+
+For an identifier returned by `begin`, `androidStatus(for:)` reports `"running"`, `"ended"`,
+or a diagnostic beginning with `"failed:"` if the service timed out or was destroyed.
+An unknown identifier returns `"ended"` on Android. Apple platforms return `"unavailable"`.
+
+### Android foreground notifications
+
+Call `skip.device.AndroidBackgroundActivityNotifications` on the Android main thread. Use
+the integer `notificationID` from the request (42 above). The string `activityID` returned
+by `begin` identifies the activity for `androidStatus(for:)` and `end(_:)`.
+
+| Method | Effect |
+|---|---|
+| `register(id, customize)` | Installs or replaces the callback and refreshes an active notification. The callback takes a `NotificationCompat.Builder` and returns an Android `Notification`. |
+| `refresh(id)` | Rebuilds the notification after its content changes. An inactive ID does not start the service. |
+| `remove(id)` | Removes the callback and restores default rendering for that ID. |
+
+An active customized notification takes priority over ordinary requests sharing the service.
+For lock-screen media controls, the app owns the media session, its playback state, and its
+playback actions. A Kotlin host or transpiled Swift code can attach that session to the
+foreground notification. For example, call this Swift helper on the Android main thread:
+
+```swift
+#if SKIP
+import android.app.Notification
+import android.content.Context
+import android.media.session.MediaSession
+import skip.device.AndroidBackgroundActivityNotifications
+
+func registerMediaNotification(_ id: Int, context: Context, token: MediaSession.Token) {
+    AndroidBackgroundActivityNotifications.register(id) { base in
+        let builder = Notification.Builder.recoverBuilder(context, base.build())
+        return builder.setStyle(Notification.MediaStyle().setMediaSession(token)).build()
+    }
+}
+#endif
+```
+
+In a Skip Fuse app, native Swift can call a bridged helper that owns this Android code.
+
 ### Background Activity Android Manifest
 
 Apps using `BackgroundActivity` must declare the foreground service and the service-type permissions needed by their chosen reasons:
 
 ```xml
+<!-- Include when a request uses requiresAndroidWakeLock. -->
+<uses-permission android:name="android.permission.WAKE_LOCK" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -668,12 +767,12 @@ Set `android:required="false"` so the app can still be installed on devices with
 
 | Capability | iOS Declaration | iOS Runtime | Android Declaration | Android Runtime |
 |---|---|---|---|---|
-| Network Reachability | None | None | `ACCESS_NETWORK_STATE` | None |
+| Network Reachability, Wi-Fi and VPN Status | None | None | `ACCESS_NETWORK_STATE` | None |
 | Device Identity | None | None | None | None |
 | Location | `NSLocationWhenInUseUsageDescription` | Yes (via `PermissionManager`) | `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` | Yes (via `PermissionManager`) |
 | Geocoding | None | None | `INTERNET` | None |
 | Application Runtime Events | None | None | None | None |
-| Background Activity | None | None | `FOREGROUND_SERVICE` plus selected foreground-service type permissions | App-owned by use case |
+| Background Activity | None | None | `FOREGROUND_SERVICE` plus selected service-type permissions, and `WAKE_LOCK` when requesting a wake lock | App-owned by use case |
 | Accelerometer | `NSMotionUsageDescription` | None | None | None |
 | Gyroscope | `NSMotionUsageDescription` | None | None | None |
 | Magnetometer | `NSMotionUsageDescription` | None | None | None |
@@ -684,11 +783,13 @@ Set `android:required="false"` so the app can still be installed on devices with
 | API | Event / Value Type | Key Properties | `isAvailable` | `updateInterval` |
 |---|---|---|---|---|
 | `NetworkReachability` | -- | `.isNetworkReachable: Bool` (static) | -- | -- |
+| `NetworkStatus` | `VPNStatus`, `Bool` | `vpnStatus()`, `isWiFiConnected()` (static, async) | -- | -- |
 | `DeviceIdentity` | `DeviceIdentity` | `.current`, name, model, system, vendor, Android build fields | -- | -- |
 | `LocationProvider` | `LocationEvent` | latitude, longitude, altitude, speed, course, accuracy | Yes | No (1s default) |
 | `GeocodingProvider` | `GeocodedPlace` | `reverseGeocode(latitude:longitude:)`, `geocode(address:maxResults:)` | Yes | -- |
 | `ApplicationRuntimeProvider` | `ApplicationLifecycleEvent`, `MemoryPressureEvent` | lifecycle phase/kind, memory pressure level | -- | -- |
-| `BackgroundActivity` | `BackgroundActivityRequest` | `begin(_:)`, `end(_:)`, reason, notification metadata | -- | -- |
+| `BackgroundActivity` | `BackgroundActivityRequest` | `begin(_:)`, `end(_:)`, `androidStatus(for:)`, `requiresAndroidWakeLock` | -- | -- |
+| `AndroidBackgroundActivityNotifications` | Android notification | `register`, `refresh`, `remove` by notification ID | -- | -- |
 | `AccelerometerProvider` | `AccelerometerEvent` | x, y, z (G's) | Yes | Yes |
 | `GyroscopeProvider` | `GyroscopeEvent` | x, y, z (rad/s) | Yes | Yes |
 | `MagnetometerProvider` | `MagnetometerEvent` | x, y, z (microteslas) | Yes | Yes |
@@ -731,8 +832,3 @@ The general flow for contributing to this and any other Skip package is:
 4. Push your changes to your fork and ensure the CI checks all pass in the Actions tab
 5. Add your name to the Skip [Contributor Agreement](https://github.com/skiptools/clabot-config)
 6. Open a Pull Request from your fork with a description of your changes
-
-## License
-
-This software is licensed under the
-[Mozilla Public License 2.0](https://www.mozilla.org/MPL/).
