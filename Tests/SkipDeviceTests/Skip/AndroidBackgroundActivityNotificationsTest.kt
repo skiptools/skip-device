@@ -6,6 +6,7 @@ import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Looper
@@ -139,6 +140,54 @@ class AndroidBackgroundActivityNotificationsTest {
         end(id)
     }
 
+    @Test fun mediaProcessingSurvivesInitialAndDeferredPromotion() = runBlocking {
+        val media = begin(BackgroundActivityRequest(name = "Encoding", reason = BackgroundActivityReason.mediaProcessing))
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING, service.foregroundServiceType)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING, service.foregroundServiceType)
+        end(media)
+    }
+
+    @Test fun endingDataSyncKeepsMediaProcessingInForeground() = runBlocking {
+        val sync = begin(custom = false)
+        val media = begin(BackgroundActivityRequest(name = "Encoding", reason = BackgroundActivityReason.mediaProcessing))
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING,
+            service.foregroundServiceType)
+        end(sync)
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING, service.foregroundServiceType)
+        assertEquals("running", BackgroundActivity.androidStatus(media))
+        end(media)
+    }
+
+    @Test @Config(application = RejectEndApplication::class)
+    fun rejectedEndReleasesWakeLockAndStopsService() = runBlocking {
+        val id = begin(custom = true)
+        val lock = ShadowPowerManager.getLatestWakeLock()
+        assertTrue(lock.isHeld)
+        BackgroundActivity.end(id)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(lock.isHeld)
+        assertEquals("ended", BackgroundActivity.androidStatus(id))
+        assertEquals(startId, shadow.stopSelfId)
+    }
+
+    @Test @Config(application = RejectEndApplication::class)
+    fun undeliveredEndKeepsOtherActivityRunning() = runBlocking {
+        val first = begin(custom = true)
+        val second = begin(custom = false)
+        (app as RejectEndApplication).returnNull = true
+        BackgroundActivity.end(first)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(ShadowPowerManager.getLatestWakeLock().isHeld)
+        assertEquals("ended", BackgroundActivity.androidStatus(first))
+        assertEquals("running", BackgroundActivity.androidStatus(second))
+        assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, service.foregroundServiceType)
+        assertFalse(shadow.isStoppedBySelf)
+        BackgroundActivity.end(second)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(startId, shadow.stopSelfId)
+    }
+
     @Test fun customizedActivityStartsFirstAndEndsFirst() = exercise(customFirst = true)
     @Test fun customizedActivityStartsLastAndEndsLast() = exercise(customFirst = false)
 
@@ -182,8 +231,9 @@ class AndroidBackgroundActivityNotificationsTest {
         reason = if (custom) BackgroundActivityReason.connectedDeviceTransfer else BackgroundActivityReason.localNetworkTransfer,
     )
 
-    private suspend fun begin(custom: Boolean): String = coroutineScope {
-        val request = request(custom)
+    private suspend fun begin(custom: Boolean) = begin(request(custom))
+
+    private suspend fun begin(request: BackgroundActivityRequest): String = coroutineScope {
         val result = async(Dispatchers.IO) { BackgroundActivity.begin(request) }
         val intent = nextIntent()
         assertNotNull(notifications.getNotificationChannel(request.notificationChannelID))
@@ -207,6 +257,16 @@ class AndroidBackgroundActivityNotificationsTest {
 
     private fun deliver(intent: Intent) {
         service.onStartCommand(intent, 0, ++startId)
+    }
+}
+
+class RejectEndApplication : Application() {
+    var returnNull = false
+
+    override fun startService(service: Intent): ComponentName? {
+        if (service.action != BackgroundActivityService.actionEnd) return super.startService(service)
+        if (returnNull) return null
+        throw IllegalStateException("Service start denied")
     }
 }
 

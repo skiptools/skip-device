@@ -214,7 +214,7 @@ private enum BackgroundActivityAndroidHost {
             intent.putExtra(BackgroundActivityService.extraChannelPrepared, true)
             ContextCompat.startForegroundService(context, intent)
             dispatched = true
-            // Await ServiceCompat.startForeground, not merely intent dispatch.
+            // Wait for the service to enter the foreground before returning.
             for _ in 0..<100 {
                 try await Task.sleep(nanoseconds: 100_000_000)
                 let state = states.get(identifier) ?? "ended"
@@ -248,7 +248,9 @@ private enum BackgroundActivityAndroidHost {
             states.remove(identifier)
             return
         }
-        do { context.startService(intent) } catch { states.remove(identifier) }
+        if (try? context.startService(intent)) == nil {
+            BackgroundActivityService.endLocally(identifier)
+        }
     }
 }
 
@@ -266,6 +268,9 @@ class BackgroundActivityService: Service {
     static let extraNotificationID = "tools.skip.device.background_activity.notification_id"
     static let extraIconResourceName = "tools.skip.device.background_activity.icon_resource_name"
 
+    // Accessed only on the service's main thread.
+    private static var current: BackgroundActivityService?
+    private var lastStartId = 0
     private var activeRequests: [String: BackgroundActivityRequest] = [:]
     private var wakeLock: PowerManager.WakeLock?
 
@@ -284,6 +289,7 @@ class BackgroundActivityService: Service {
     }
 
     override func onStartCommand(intent: Intent?, flags: Int, startId: Int) -> Int {
+        lastStartId = startId
         guard let intent else {
             return Service.START_NOT_STICKY
         }
@@ -298,6 +304,16 @@ class BackgroundActivityService: Service {
         }
 
         return Service.START_NOT_STICKY
+    }
+
+    /// An undelivered END has no start ID. Use the latest delivered ID so a queued BEGIN survives.
+    static func endLocally(_ identifier: String) {
+        Handler(Looper.getMainLooper()).post {
+            if let service = Self.current, service.activeRequests[identifier] != nil {
+                service.finishActivity(identifier, startId: service.lastStartId)
+            }
+            BackgroundActivityAndroidHost.states.remove(identifier)
+        }
     }
 
     /// Honor the foreground start even when the caller cancelled or its process died before delivery.
@@ -316,7 +332,7 @@ class BackgroundActivityService: Service {
                     .setContentTitle(request.name)
                     .setOngoing(true)
                     .build()
-                ServiceCompat.startForeground(self, request.notificationID, notification, BackgroundActivity.serviceType(for: request.reason))
+                promote(request.notificationID, notification, BackgroundActivity.serviceType(for: request.reason))
             }
             guard states.get(identifier) == "starting" else {
                 if needsPromotion { stopSelf(startId) }
@@ -387,6 +403,7 @@ class BackgroundActivityService: Service {
 
     override func onCreate() {
         super.onCreate()
+        Self.current = self
         AndroidBackgroundActivityNotifications.onRefresh = { id in
             if let request = self.activeRequests.values.first(where: { $0.notificationID == id }) {
                 try? self.startForeground(for: self.preferredRequest(fallback: request))
@@ -395,6 +412,7 @@ class BackgroundActivityService: Service {
     }
 
     override func onDestroy() {
+        Self.current = nil
         AndroidBackgroundActivityNotifications.onRefresh = nil
         terminateActivities("Foreground service destroyed")
         super.onDestroy()
@@ -434,7 +452,16 @@ class BackgroundActivityService: Service {
         for active in activeRequests.values {
             serviceType = serviceType | BackgroundActivity.serviceType(for: active.reason)
         }
-        ServiceCompat.startForeground(self, request.notificationID, notification, serviceType)
+        promote(request.notificationID, notification, serviceType)
+    }
+
+    private func promote(_ id: Int, _ notification: android.app.Notification, _ serviceType: Int) {
+        if Build.VERSION.SDK_INT >= 35 {
+            // ServiceCompat masks out Android 15's mediaProcessing flag.
+            startForeground(id, notification, serviceType)
+        } else {
+            ServiceCompat.startForeground(self, id, notification, serviceType)
+        }
     }
 
     /// Register the persistent notification channel before asking Android to start the service.
